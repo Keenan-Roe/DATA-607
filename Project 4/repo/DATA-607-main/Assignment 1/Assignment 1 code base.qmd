@@ -1,0 +1,101 @@
+---
+title: "Aviation Financials codebase"
+format: html
+editor: visual
+---
+
+# Aviation Financials Introduction
+
+I have chosen the dataset [Global Aviation Industry 2010-2026](https://www.kaggle.com/datasets/sergionefedov/global-aviation-industry-2010-2026?resource=download). I will be focusing on the airline financials dataset within the group of datasets for simplicity. I will be doing basic renaming and small transformations for this first assignment. This dataset is specifically about the financial situation of major airlines over the last 17 years. It includes the year, revenue, and total profit margin for each airline.
+
+```{r}
+#| label: min-and-max-years
+#| message: false
+#| echo: false
+
+library(gt)
+library(ggplot2)
+library(dplyr)
+
+financialsDF <- read.csv("airline_financials.csv")
+
+colnames(financialsDF) <- c( "Year", "Airline", "Country_Code", "Country", "Region", "Model", "Revenue_in_Billions", "Total_Margin", "Income", "Passengers_in_Millions", "Passengers_Per_Flight", "Fleet_size")
+
+bestYearDF <- data.frame(matrix( NA, nrow = length(unique( financialsDF$Airline)), ncol = 3))
+
+colnames(bestYearDF) <- c("Airline", "Year", "Revenue")
+
+bestYearDF$Airline <- unique( financialsDF$Airline)
+
+for ( i in 1:length(bestYearDF$Airline)){
+  
+  tempDF <- subset( financialsDF, Airline == bestYearDF[i,1], select = c( Year,                         Revenue_in_Billions)) 
+  
+    bestYearDF[i,2:3]<- tempDF[which.max(tempDF$Revenue_in_Billions), ]
+    rm(tempDF)
+}
+
+
+
+worstYearDF <- data.frame(matrix( NA, nrow = length(unique( financialsDF$Airline)), ncol = 3))
+
+colnames(worstYearDF) <- c("Airline", "Year", "Revenue")
+
+worstYearDF$Airline <- unique( financialsDF$Airline )
+
+for ( i in 1:length(worstYearDF$Airline)){
+  
+  tempDF <- subset( financialsDF, Airline == bestYearDF[i,1], select = c( Year,                         Revenue_in_Billions)) 
+  
+  worstYearDF[i,2:3]<- tempDF[which.min(tempDF$Revenue_in_Billions), ]
+  rm(tempDF)
+}
+
+```
+
+## Highest and lowest financial years
+
+Looking at the highest and lowest years shows a very expected trend. The highest years will almost always be the current year. However, the lowest yearly revenue for the majority of these airlines is 2020. Covid affected the entire world of aviation.
+
+The figures below shows us each airlines best and worst years. Showing revenue in billions of US dollars.
+
+```{r}
+#| label: min-and-max-compare
+#| message: false
+#| echo: false
+#| layout-ncol: 2
+
+bestYearDF |> 
+  gt() |> 
+  tab_header( title = "Highest Yearly Revenue" )
+
+worstYearDF |> 
+  gt() |> 
+  tab_header( title = "Lowest Yearly Revenue" )
+
+
+```
+
+## Total Global Aviation Yearly Revenue
+
+Figure 2 below is a graph showing the yearly revenue of all airlines throughout the world. When comparing year to year you will see a gradual increase until 2020 during the covid pandemic when the industry shrunk to nearly a third of it's size the previous year. The industry looks to have fully recovered as of 2025.
+
+```{r}
+#| label: bar-graph
+#| message: false
+#| echo: false
+
+yearly_totals <- financialsDF |> 
+  group_by(Year) |> 
+  summarise( total = sum(Revenue_in_Billions))
+  
+ggplot(yearly_totals, aes( x = Year, y = total)) +
+  geom_col(fill = "lightblue") + 
+  labs(x = "Year", y = "Total Revenue", title = "Total Revenue by Year") +
+  theme_minimal()
+  
+```
+
+# Overview
+
+These simple tables and bar graph show the impact that the covid-19 pandemic had on the aviation industry, but it does not yet tell a story of the recovery. While the current projections show a trend upwards there may be other factors that still need to be recovered that is not shown in the financials at this time. I would further this analysis with more a granular look at the different parts of the aviation industry and how they were affected. For instance, how much has been spent on repair and upkeep costs compared to delivery of fully knew aircrafts/engines and try to determine the sustainability of this growth through those data points.

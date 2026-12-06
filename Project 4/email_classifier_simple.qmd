@@ -1,0 +1,244 @@
+---
+title: "Project 4 Email Spam Classifier"
+format: html
+editor: visual
+---
+
+## Introduction
+
+We will be building a model that classifies emails as spam or not spam (ham). To do this, we will download the project data from github, use the ham and spam emails to train a simple Naive Bayes style model, and then test the model on the test emails.
+
+```{r}
+#| title: get-data
+#| message: False
+
+library(tidyverse)
+
+# we will download the file from github and will need a longer time to do so 
+options(timeout = 900)
+
+if (!dir.exists("repo")) {
+  download.file("https://github.com/Keenan-Roe/DATA-607/archive/refs/heads/main.zip",
+                "repo.zip", mode = "wb", quiet = TRUE)
+  unzip("repo.zip", exdir = "repo")
+}
+
+proj_dir <- "repo/DATA-607-main/Project 4"
+
+
+```
+
+## Finding the Folders
+
+Next we look at the folders inside Project 4 and sort them by name. A folder with "ham" in the name holds good emails, a folder with "spam" in the name holds spam, and any folder with "test" in the name holds the test data.
+
+```{r}
+#| title: find-folders
+
+all_dirs <- list.dirs(proj_dir)
+lower_dirs <- tolower(all_dirs)
+
+is_test <- grepl("test", lower_dirs)
+is_ham  <- grepl("ham", lower_dirs)
+is_spam <- grepl("spam", lower_dirs)
+
+train_ham_dirs  <- all_dirs[!is_test & is_ham]
+train_spam_dirs <- all_dirs[!is_test & is_spam]
+test_ham_dirs   <- all_dirs[is_test & is_ham]
+test_spam_dirs  <- all_dirs[is_test & is_spam]
+test_other_dirs <- all_dirs[is_test & !is_ham & !is_spam]
+
+train_ham_dirs
+train_spam_dirs
+test_ham_dirs
+test_spam_dirs
+test_other_dirs
+```
+
+## Reading the Emails
+
+Each email is a text file with a header at the top, a blank line, and then the body. We will write a function that keeps the subject and the body, removes any html tags, and makes everything lowercase. We then use it to build a data frame with one row per email holding the file, the label, and the cleaned text.
+
+```{r}
+#| title: read-emails
+
+read_email <- function(path) {
+  lines <- readLines(path, warn = FALSE, encoding = "latin1")
+  lines <- iconv(lines, from = "latin1", to = "UTF-8", sub = " ")
+  lines[is.na(lines)] <- ""
+
+  subject <- grep("^Subject:", lines, value = TRUE)[1]
+  blank <- which(lines == "")[1]
+  body <- if (is.na(blank)) lines else lines[-(1:blank)]
+
+  paste(subject, paste(body, collapse = " ")) |>
+    str_remove_all("<[^>]+>") |>
+    str_to_lower()
+}
+
+get_files <- function(dirs) {
+  files <- list.files(dirs, full.names = TRUE)
+  files <- files[!dir.exists(files)]
+  files[!grepl("\\.(qmd|md|html|csv|zip|gz|bz2|png|pdf)$|cmds$", files)]
+}
+
+make_emails <- function(dirs, label) {
+  files <- get_files(dirs)
+  tibble(file = files, label = label, text = map_chr(files, read_email))
+}
+
+emails <- bind_rows(
+  make_emails(train_ham_dirs, "ham"),
+  make_emails(train_spam_dirs, "spam")
+)
+
+count(emails, label)
+```
+
+## Training and Validation Split
+
+Before touching the test data, we will hold back 20% of the training emails to check how well the model works. The other 80% is used to train it.
+
+```{r}
+#| title: split
+
+set.seed(42)
+
+train_rows <- sample(nrow(emails), size = round(0.8 * nrow(emails)))
+
+train <- emails[train_rows, ]
+valid <- emails[-train_rows, ]
+```
+
+## Training the Model
+
+The model is based on how often each word shows up in spam compared to ham. First we split every email into words and keep each word once per email. Then we count how many spam emails and how many ham emails contain each word. Words that appear in fewer than 5 emails are dropped. Each remaining word gets a weight that is the log of how much more likely it is to show up in spam than in ham. A word with a large positive weight points to spam, and a large negative weight points to ham. We add 1 to each count so a word that never appeared in one group does not break the math.
+
+```{r}
+#| title: train-model
+
+get_words <- function(df) {
+  df |>
+    mutate(id = row_number(), word = str_extract_all(text, "[a-z]{3,}")) |>
+    select(id, label, word) |>
+    unnest(word) |>
+    distinct(id, label, word)
+}
+
+n_ham  <- sum(train$label == "ham")
+n_spam <- sum(train$label == "spam")
+
+word_weights <- get_words(train) |>
+  count(word, label) |>
+  pivot_wider(names_from = label, values_from = n, values_fill = 0) |>
+  filter(ham + spam >= 5) |>
+  mutate(weight = log(((spam + 1) / (n_spam + 2)) / ((ham + 1) / (n_ham + 2))))
+
+word_weights |>
+  arrange(desc(weight)) |>
+  slice_head(n = 10)
+```
+
+Looking at the top ten words above, these are the words that are the strongest signs of spam. The same can be done for ham by sorting the other direction.
+
+```{r}
+#| title: ham-words
+
+word_weights |>
+  arrange(weight) |>
+  slice_head(n = 10)
+```
+
+## Predicting
+
+To score an email we add up the weights of all the words in it, and then add the log of how common spam is in the training data. If the total is above 0 the email is called spam, otherwise it is called ham. Words that were not in our training list are ignored. We also write a second function that calculates accuracy, precision (of the emails we called spam, how many really were), and recall (of the real spam, how many we caught).
+
+```{r}
+#| title: predict-functions
+
+predict_emails <- function(df) {
+
+  scores <- get_words(df) |>
+    inner_join(word_weights, by = "word") |>
+    group_by(id) |>
+    summarise(score = sum(weight))
+
+  df |>
+    mutate(id = row_number()) |>
+    left_join(scores, by = "id") |>
+    mutate(score = coalesce(score, 0) + log(n_spam / n_ham),
+           predicted = if_else(score > 0, "spam", "ham"))
+}
+
+get_metrics <- function(df) {
+  tp <- sum(df$label == "spam" & df$predicted == "spam")
+  fp <- sum(df$label == "ham" & df$predicted == "spam")
+  fn <- sum(df$label == "spam" & df$predicted == "ham")
+  tn <- sum(df$label == "ham" & df$predicted == "ham")
+
+  tibble(accuracy = (tp + tn) / (tp + tn + fp + fn),
+         precision = tp / (tp + fp),
+         recall = tp / (tp + fn))
+}
+```
+
+## Validation Results
+
+Now we can use the 20% of emails that the model has not seen to see how well it works.
+
+```{r}
+#| title: validation
+
+valid_results <- predict_emails(valid)
+
+table(Actual = valid_results$label, Predicted = valid_results$predicted)
+
+valid_metrics <- get_metrics(valid_results)
+valid_metrics
+```
+
+## Testing on the Test Data
+
+Finally we load the test emails and score them with the model we already trained. The model is not changed or retrained here. If the test folders are labeled as ham and spam we can measure how well it did, and if the test emails have no labels we can only count how many were predicted as spam.
+
+```{r}
+#| title: test-data
+
+test_emails <- bind_rows(
+  make_emails(test_ham_dirs, "ham"),
+  make_emails(test_spam_dirs, "spam"),
+  make_emails(test_other_dirs, NA_character_)
+)
+
+test_results <- predict_emails(test_emails)
+
+labeled_test <- filter(test_results, !is.na(label))
+
+if (nrow(labeled_test) > 0) {
+  print(table(Actual = labeled_test$label, Predicted = labeled_test$predicted))
+  test_metrics <- get_metrics(labeled_test)
+  print(test_metrics)
+}
+
+unlabeled_test <- filter(test_results, is.na(label))
+
+if (nrow(unlabeled_test) > 0) {
+  count(unlabeled_test, predicted)
+}
+```
+
+The emails the model got wrong in the test data are shown below, with the most spam-like scores first.
+
+```{r}
+#| title: test-mistakes
+
+test_results |>
+  filter(!is.na(label), label != predicted) |>
+  mutate(file = basename(file)) |>
+  select(file, label, predicted, score) |>
+  arrange(desc(score))
+```
+
+## Conclusion
+
+On the validation emails the model had an accuracy of `r round(valid_metrics$accuracy, 3)`, a precision of `r round(valid_metrics$precision, 3)`, and a recall of `r round(valid_metrics$recall, 3)`. On the test emails the accuracy was `r round(test_metrics$accuracy, 3)`, the precision was `r round(test_metrics$precision, 3)`, and the recall was `r round(test_metrics$recall, 3)`. Precision is the number that matters most for a real inbox, since a good email sent to the spam folder is usually worse than a spam email that gets through. This is a very simple model that only looks at which words are in the email, so it could likely be improved by using the email headers or pairs of words.
